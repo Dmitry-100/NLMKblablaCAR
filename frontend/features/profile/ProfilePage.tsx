@@ -55,6 +55,7 @@ interface ProfileProps {
   refreshReviews: () => void;
   myRequests?: PassengerRequest[];
   onCancelRequest?: (requestId: string) => Promise<void>;
+  onBookFromRequest: (requestId: string, tripId: string) => Promise<void>;
 }
 
 const EMOJI_AVATARS = [
@@ -88,6 +89,7 @@ export function Profile({
   refreshReviews,
   myRequests = [],
   onCancelRequest,
+  onBookFromRequest,
 }: ProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editData, setEditData] = useState<User>(user);
@@ -704,7 +706,9 @@ export function Profile({
                 key={request.id}
                 request={request}
                 currentUser={user}
+                trips={trips}
                 onCancel={onCancelRequest}
+                onBook={onBookFromRequest}
               />
             ))}
           </div>

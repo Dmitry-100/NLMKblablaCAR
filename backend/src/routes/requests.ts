@@ -9,7 +9,6 @@ import {
   createRequestSchema,
   getRequestResponseSchema,
   getRequestsResponseSchema,
-  linkRequestResponseSchema,
   matchingRequestsQuerySchema,
   requestResponseSchema,
   requestStatsResponseSchema,
@@ -331,7 +330,7 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
     }
 
     const updatedRequest = await req.prisma.passengerRequest.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id, status: 'pending' },
       data: updateData,
       include: { requester: true },
     });
@@ -343,6 +342,9 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.errors[0].message });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return res.status(409).json({ error: 'Заявка уже обработана' });
     }
     log.error({ err: error }, 'Update request error');
     res.status(500).json({ error: 'Ошибка обновления заявки' });
@@ -367,92 +369,16 @@ router.delete('/:id', authMiddleware, async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'Только автор может отменить заявку' });
     }
 
-    await req.prisma.passengerRequest.update({
-      where: { id: req.params.id },
+    const updated = await req.prisma.passengerRequest.updateMany({
+      where: { id: req.params.id, requesterId: req.userId, status: 'pending' },
       data: { status: 'cancelled' },
     });
+    if (!updated.count) return res.status(409).json({ error: 'Заявка уже обработана' });
 
     res.json({ success: true, message: 'Заявка отменена' });
   } catch (error) {
     log.error({ err: error }, 'Delete request error');
     res.status(500).json({ error: 'Ошибка отмены заявки' });
-  }
-});
-
-/**
- * POST /api/requests/:id/link
- * Связать заявку с поездкой (выполнить заявку)
- */
-router.post('/:id/link', authMiddleware, async (req: Request, res: Response) => {
-  try {
-    const { tripId } = z.object({ tripId: z.string() }).parse(req.body);
-
-    const request = await req.prisma.passengerRequest.findUnique({
-      where: { id: req.params.id },
-    });
-
-    if (!request) {
-      return res.status(404).json({ error: 'Заявка не найдена' });
-    }
-
-    if (request.status !== 'pending') {
-      return res.status(400).json({ error: 'Заявка уже обработана' });
-    }
-
-    // Проверяем что поездка существует и подходит
-    const trip = await req.prisma.trip.findUnique({
-      where: { id: tripId },
-    });
-
-    if (!trip) {
-      return res.status(404).json({ error: 'Поездка не найдена' });
-    }
-
-    if (trip.status !== 'active') {
-      return res.status(400).json({ error: 'Поездка недоступна' });
-    }
-
-    // Проверяем что текущий пользователь - водитель этой поездки
-    if (trip.driverId !== req.userId) {
-      return res
-        .status(403)
-        .json({ error: 'Только водитель может связать заявку со своей поездкой' });
-    }
-
-    // Проверяем совпадение маршрута
-    if (trip.fromCity !== request.fromCity || trip.toCity !== request.toCity) {
-      return res.status(400).json({ error: 'Маршрут поездки не совпадает с заявкой' });
-    }
-
-    // Проверяем что дата поездки в диапазоне заявки
-    if (trip.date < request.dateFrom || trip.date > request.dateTo) {
-      return res.status(400).json({ error: 'Дата поездки не входит в диапазон заявки' });
-    }
-
-    const updatedRequest = await req.prisma.passengerRequest.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'fulfilled',
-        linkedTripId: tripId,
-      },
-      include: {
-        requester: true,
-        linkedTrip: {
-          include: { driver: true },
-        },
-      },
-    });
-
-    const response = linkRequestResponseSchema.parse({
-      request: formatRequestResponse(updatedRequest),
-    });
-    res.json(response);
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({ error: error.errors[0].message });
-    }
-    log.error({ err: error }, 'Link request error');
-    res.status(500).json({ error: 'Ошибка связывания заявки' });
   }
 });
 

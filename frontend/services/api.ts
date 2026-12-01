@@ -49,6 +49,7 @@ interface Booking {
   id: string;
   tripId: string;
   passengerId: string;
+  seatsCount: number;
   createdAt?: string;
   status?: string;
   trip?: Trip;
@@ -224,6 +225,7 @@ function mapTripDto(dto: TripDto): Trip {
     status: dto.status,
     passengers: dto.passengers.map(mapUserDto),
     myBookingId: dto.myBookingId,
+    myBookingSeats: dto.myBookingSeats,
   };
 }
 
@@ -309,6 +311,7 @@ function mapBookingDto(dto: BookingDto): Booking {
     id: dto.id,
     tripId: dto.tripId,
     passengerId: dto.passengerId,
+    seatsCount: dto.seatsCount ?? 1,
     status: dto.status,
     createdAt: toIsoString(dto.createdAt),
     trip: dto.trip
@@ -648,14 +651,10 @@ export const api = {
    * Получить список поездок
    */
   async getTrips(filters?: TripsListQuery): Promise<Trip[]> {
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')}`;
     const params = new URLSearchParams();
     if (filters?.from) params.set('from', filters.from);
     if (filters?.to) params.set('to', filters.to);
-    params.set('dateFrom', filters?.dateFrom || today);
+    if (filters?.dateFrom) params.set('dateFrom', filters.dateFrom);
     if (filters?.dateTo) params.set('dateTo', filters.dateTo);
 
     const query = params.toString();
@@ -745,6 +744,13 @@ export const api = {
     await request<BookTripResponse>('/bookings', {
       method: 'POST',
       body: JSON.stringify({ tripId }),
+    });
+  },
+
+  async bookFromRequest(requestId: string, tripId: string): Promise<void> {
+    await request<BookTripResponse>('/bookings/from-request', {
+      method: 'POST',
+      body: JSON.stringify({ requestId, tripId }),
     });
   },
 
@@ -899,20 +905,6 @@ export const api = {
     await request(`/requests/${id}`, {
       method: 'DELETE',
     });
-  },
-
-  /**
-   * Связать заявку с поездкой
-   */
-  async linkRequestToTrip(requestId: string, tripId: string): Promise<PassengerRequest> {
-    const { request: passengerRequest } = await request<RequestDetailsResponse>(
-      `/requests/${requestId}/link`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ tripId }),
-      }
-    );
-    return mapRequestDto(passengerRequest);
   },
 
   // --- ADMIN ---

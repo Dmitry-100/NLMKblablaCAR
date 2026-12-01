@@ -58,8 +58,10 @@ export default function App() {
                   <RequestsList
                     requests={controller.requests}
                     user={controller.user}
+                    trips={controller.trips}
                     loading={controller.requestsLoading}
                     onCancelRequest={controller.cancelRequest}
+                    onBookFromRequest={controller.bookFromRequest}
                   />
                 }
               />
@@ -84,6 +86,7 @@ export default function App() {
                     refreshReviews={controller.refreshAllData}
                     myRequests={controller.myRequests}
                     onCancelRequest={controller.cancelRequest}
+                    onBookFromRequest={controller.bookFromRequest}
                   />
                 }
               />

@@ -10,8 +10,7 @@ export class BookingError extends Error {
 }
 
 export const isBookingConflict = (error: unknown) =>
-  error instanceof Prisma.PrismaClientKnownRequestError &&
-  ['P2034', 'P2002'].includes(error.code);
+  error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(error.code);
 
 export async function cancelBookingAndReleaseSeats(
   tx: Prisma.TransactionClient,

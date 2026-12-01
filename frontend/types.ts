@@ -75,6 +75,7 @@ export interface Trip {
   isReturn?: boolean;
   passengers?: User[]; // List of passengers who booked the trip
   myBookingId?: string; // Booking id for current user (if passenger)
+  myBookingSeats?: number;
   status?: 'active' | 'completed' | 'cancelled' | 'archived';
 }
 

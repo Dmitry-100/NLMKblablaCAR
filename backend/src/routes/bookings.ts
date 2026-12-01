@@ -99,7 +99,8 @@ async function createBooking(req: Request, res: Response, fromRequest = false) {
         ) {
           throw new BookingError(409, 'У вас уже есть бронь в этой поездке');
         }
-        const alreadyBooked = existingBooking?.status === 'confirmed' ? existingBooking.seatsCount : 0;
+        const alreadyBooked =
+          existingBooking?.status === 'confirmed' ? existingBooking.seatsCount : 0;
         const additionalSeats = Math.max(0, requestedSeats - alreadyBooked);
         if (additionalSeats > 0) {
           if (trip.seatsTotal - 1 - trip.seatsBooked < additionalSeats) {
@@ -107,7 +108,12 @@ async function createBooking(req: Request, res: Response, fromRequest = false) {
           }
 
           const tripUpdate = await tx.trip.updateMany({
-            where: { id: tripId, status: 'active', seatsBooked: trip.seatsBooked, seatsTotal: trip.seatsTotal },
+            where: {
+              id: tripId,
+              status: 'active',
+              seatsBooked: trip.seatsBooked,
+              seatsTotal: trip.seatsTotal,
+            },
             data: { seatsBooked: { increment: additionalSeats } },
           });
           if (!tripUpdate.count) {
@@ -165,7 +171,9 @@ async function createBooking(req: Request, res: Response, fromRequest = false) {
       return res.status(error.status).json({ error: error.message });
     }
     if (isBookingConflict(error)) {
-      return res.status(409).json({ error: 'Бронь или заявка изменилась. Обновите список и повторите' });
+      return res
+        .status(409)
+        .json({ error: 'Бронь или заявка изменилась. Обновите список и повторите' });
     }
     log.error({ err: error }, 'Create booking error:');
     res.status(500).json({ error: 'Ошибка бронирования' });

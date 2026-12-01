@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { authMiddleware, requireAdmin } from '../middleware/auth.js';
 import { createLogger } from '../utils/logger.js';
 import { authUserResponseSchema } from '../contracts/auth.js';
+import {
+  BookingError,
+  cancelBookingAndReleaseSeats,
+  isBookingConflict,
+} from '../services/booking-state.js';
 
 const router = Router();
 const log = createLogger('admin');
@@ -262,7 +267,10 @@ router.put('/trips/:id', async (req: Request, res: Response) => {
       .parse(req.body);
 
     const updated = await req.prisma.trip.update({
-      where: { id: tripId },
+      where: {
+        id: tripId,
+        seatsBooked: allowed.seatsTotal === undefined ? undefined : { lt: allowed.seatsTotal },
+      },
       data: allowed,
     });
 
@@ -271,6 +279,9 @@ router.put('/trips/:id', async (req: Request, res: Response) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.errors[0].message });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return res.status(409).json({ error: 'Поездка не найдена или часть мест уже занята' });
     }
     log.error({ err: error }, 'Admin update trip error');
     res.status(500).json({ error: 'Ошибка обновления поездки' });
@@ -298,30 +309,33 @@ router.post('/trips/:id/passengers', async (req: Request, res: Response) => {
     const tripId = req.params.id;
     const { passengerId } = addPassengerSchema.parse(req.body);
 
-    await req.prisma.$transaction(async tx => {
-      const trip = await tx.trip.findUnique({ where: { id: tripId } });
-      if (!trip) throw new Error('TRIP_NOT_FOUND');
-      if (trip.status !== 'active') throw new Error('TRIP_NOT_ACTIVE');
-      if (trip.seatsBooked >= trip.seatsTotal - 1) throw new Error('NO_SEATS');
+    await req.prisma.$transaction(
+      async tx => {
+        const trip = await tx.trip.findUnique({ where: { id: tripId } });
+        if (!trip) throw new Error('TRIP_NOT_FOUND');
+        if (trip.status !== 'active') throw new Error('TRIP_NOT_ACTIVE');
+        if (trip.seatsBooked >= trip.seatsTotal - 1) throw new Error('NO_SEATS');
 
-      const existing = await tx.booking.findFirst({
-        where: { tripId, passengerId, status: 'confirmed' },
-      });
-      if (existing) throw new Error('BOOKING_EXISTS');
+        const where = { tripId_passengerId: { tripId, passengerId } };
+        const existing = await tx.booking.findUnique({
+          where,
+        });
+        if (existing && existing.status !== 'cancelled') throw new Error('BOOKING_EXISTS');
 
-      await tx.booking.create({
-        data: {
-          tripId,
-          passengerId,
-          status: 'confirmed',
-        },
-      });
+        const data = { status: 'confirmed', seatsCount: 1 };
+        await tx.booking.upsert({
+          where,
+          create: { tripId, passengerId, ...data },
+          update: data,
+        });
 
-      await tx.trip.update({
-        where: { id: tripId },
-        data: { seatsBooked: { increment: 1 } },
-      });
-    });
+        await tx.trip.update({
+          where: { id: tripId },
+          data: { seatsBooked: { increment: 1 } },
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+    );
 
     await logAdminAction(req.prisma, req.userId!, 'add_passenger', 'trip', tripId, {
       passengerId,
@@ -330,6 +344,9 @@ router.post('/trips/:id/passengers', async (req: Request, res: Response) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.errors[0].message });
+    }
+    if (isBookingConflict(error)) {
+      return res.status(409).json({ error: 'Количество мест изменилось. Обновите список поездок' });
     }
     if (error instanceof Error) {
       if (error.message === 'NO_SEATS') {
@@ -360,22 +377,25 @@ router.delete('/trips/:id/passengers/:passengerId', async (req: Request, res: Re
       return res.status(404).json({ error: 'Бронь не найдена' });
     }
 
-    await req.prisma.$transaction([
-      req.prisma.booking.update({
-        where: { id: booking.id },
-        data: { status: 'cancelled' },
-      }),
-      req.prisma.trip.update({
-        where: { id: tripId },
-        data: { seatsBooked: { decrement: 1 } },
-      }),
-    ]);
+    await req.prisma.$transaction(
+      async tx => {
+        const currentBooking = await tx.booking.findUniqueOrThrow({ where: { id: booking.id } });
+        await cancelBookingAndReleaseSeats(tx, currentBooking);
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+    );
 
     await logAdminAction(req.prisma, req.userId!, 'remove_passenger', 'trip', tripId, {
       passengerId,
     });
     res.json({ success: true });
   } catch (error) {
+    if (error instanceof BookingError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    if (isBookingConflict(error)) {
+      return res.status(409).json({ error: 'Бронь изменилась. Обновите список поездок' });
+    }
     log.error({ err: error }, 'Admin remove passenger error');
     res.status(500).json({ error: 'Ошибка удаления пассажира' });
   }

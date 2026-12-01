@@ -1,20 +1,66 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Calendar, CheckCircle, Clock, Star, Users, X } from 'lucide-react';
+import { ArrowRight, Calendar, Car, CheckCircle, Clock, Star, Users, X } from 'lucide-react';
 import { Avatar, Badge, Button, Card } from '../../components/ui';
 import { PreferenceRow } from '../../components/Icons';
-import { City, PassengerRequest, User } from '../../types';
+import { City, PassengerRequest, Trip, User } from '../../types';
 import { formatDate, getCityName } from '../../utils/helpers';
 
 interface RequestCardProps {
   request: PassengerRequest;
   currentUser: User;
+  trips: Trip[];
   onCancel?: (id: string) => Promise<void>;
+  onBook: (requestId: string, tripId: string) => Promise<void>;
 }
 
-export const RequestCard: React.FC<RequestCardProps> = ({ request, currentUser, onCancel }) => {
-  const isOwner = request.requesterId === currentUser.id;
+export const RequestCard: React.FC<RequestCardProps> = ({
+  request,
+  currentUser,
+  trips,
+  onCancel,
+  onBook,
+}) => {
+  const canManage = request.requesterId === currentUser.id && request.status === 'pending';
   const [isCancelling, setIsCancelling] = useState(false);
+  const [bookingTripId, setBookingTripId] = useState<string | null>(null);
+  const [bookingError, setBookingError] = useState('');
+  const now = Date.now();
+  const matches = canManage
+    ? trips.filter(
+        trip =>
+          trip.status === 'active' &&
+          trip.driverId !== currentUser.id &&
+          trip.from === request.from &&
+          trip.to === request.to &&
+          trip.date >= request.dateFrom &&
+          trip.date <= request.dateTo &&
+          new Date(`${trip.date}T${trip.time}:00+03:00`).getTime() > now &&
+          trip.seatsTotal -
+            1 -
+            trip.seatsBooked +
+            (trip.myBookingSeats ?? (trip.myBookingId ? 1 : 0)) >=
+            request.passengersCount
+      )
+    : [];
+
+  const handleBook = async (trip: Trip) => {
+    if (
+      !confirm(
+        `Подтвердить поездку с водителем ${trip.driver.name} ${formatDate(trip.date)} в ${trip.time}? Мест по заявке: ${request.passengersCount}.`
+      )
+    )
+      return;
+    setBookingTripId(trip.id);
+    setBookingError('');
+    try {
+      await onBook(request.id, trip.id);
+    } catch (error) {
+      setBookingError(error instanceof Error ? error.message : 'Не удалось забронировать поездку');
+    } finally {
+      setBookingTripId(null);
+    }
+  };
 
   const handleCancel = async () => {
     if (!onCancel || !confirm('Отменить заявку?')) return;
@@ -105,9 +151,47 @@ export const RequestCard: React.FC<RequestCardProps> = ({ request, currentUser, 
 
       <PreferenceRow prefs={request.preferences} />
 
-      {isOwner && request.status === 'pending' && onCancel && (
+      {matches.length > 0 && (
+        <section className="mt-4 space-y-3 border-t border-[color:var(--app-border)] pt-4">
+          <h3 className="flex items-center gap-2 font-semibold text-[color:var(--app-text)]">
+            <Car size={18} />
+            Подходящие поездки
+          </h3>
+          {matches.map(trip => (
+            <div key={trip.id} className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-medium">
+                  {formatDate(trip.date)} · {trip.time} · {trip.driver.name}
+                </p>
+                <p className="text-sm text-[color:var(--app-text-muted)]">
+                  Посадка: {trip.pickupLocation}
+                </p>
+              </div>
+              <Button
+                onClick={() => handleBook(trip)}
+                loading={bookingTripId === trip.id}
+                disabled={!!bookingTripId || isCancelling}
+              >
+                {trip.myBookingId ? 'Связать с моей бронью' : 'Присоединиться'}
+              </Button>
+            </div>
+          ))}
+        </section>
+      )}
+      {canManage && bookingError && (
+        <p role="alert" className="mt-3 text-sm text-[color:var(--danger)]">
+          {bookingError}
+        </p>
+      )}
+      {canManage && onCancel && (
         <div className="mt-4 border-t border-[color:var(--app-border)] pt-4">
-          <Button variant="danger" onClick={handleCancel} loading={isCancelling} className="w-full">
+          <Button
+            variant="danger"
+            onClick={handleCancel}
+            loading={isCancelling}
+            disabled={!!bookingTripId}
+            className="w-full"
+          >
             <X size={18} />
             Отменить заявку
           </Button>
