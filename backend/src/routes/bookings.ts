@@ -13,6 +13,13 @@ import {
 } from '../types/index.js';
 import { notifyNewBooking, notifyBookingCancelled } from '../services/telegram.js';
 import {
+  BookingError,
+  cancelBookingAndReleaseSeats,
+  isBookingConflict,
+} from '../services/booking-state.js';
+import { isUpcomingTrip } from '../utils/trip-time.js';
+import {
+  bookFromRequestSchema,
   bookingResponseSchema,
   createBookingResponseSchema,
   createBookingSchema,
@@ -25,129 +32,145 @@ type BookingForFormatting = BookingWithRelations | BookingWithTrip;
 
 const router = Router();
 
-class ApiError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
 // ============ ROUTES ============
 
 /**
  * POST /api/bookings
  * Забронировать место в поездке
  */
-router.post('/', authMiddleware, async (req: Request, res: Response) => {
+router.post('/', authMiddleware, (req, res) => createBooking(req, res));
+router.post('/from-request', authMiddleware, (req, res) => createBooking(req, res, true));
+
+async function createBooking(req: Request, res: Response, fromRequest = false) {
+  const input = fromRequest
+    ? bookFromRequestSchema.safeParse(req.body)
+    : createBookingSchema.extend({ requestId: z.undefined() }).safeParse(req.body);
+  if (!input.success) {
+    return res.status(400).json({ error: input.error.errors[0].message });
+  }
+  const { tripId, requestId } = input.data;
+  const passengerId = req.userId!;
+
   try {
-    const { tripId } = createBookingSchema.parse(req.body);
-
-    const booking = await req.prisma.$transaction(
+    const { booking, response, additionalSeats } = await req.prisma.$transaction(
       async tx => {
-        const trip = await tx.trip.findUnique({
-          where: { id: tripId },
-        });
-
+        const trip = await tx.trip.findUnique({ where: { id: tripId } });
         if (!trip) {
-          throw new ApiError(404, 'Поездка не найдена');
+          throw new BookingError(404, 'Поездка не найдена');
+        }
+        if (trip.status !== 'active' || !isUpcomingTrip(trip.date, trip.time)) {
+          throw new BookingError(400, 'Поездка недоступна для бронирования');
+        }
+        if (trip.driverId === passengerId) {
+          throw new BookingError(400, 'Нельзя забронировать место в своей поездке');
         }
 
-        if (trip.status !== 'active') {
-          throw new ApiError(400, 'Поездка недоступна для бронирования');
+        let requestedSeats = 1;
+        if (requestId) {
+          const request = await tx.passengerRequest.findUnique({
+            where: { id: requestId, requesterId: passengerId },
+          });
+          if (!request) throw new BookingError(404, 'Заявка не найдена');
+          if (request.status !== 'pending') {
+            throw new BookingError(409, 'Заявка уже обработана');
+          }
+          if (trip.fromCity !== request.fromCity || trip.toCity !== request.toCity) {
+            throw new BookingError(400, 'Маршрут поездки не совпадает с заявкой');
+          }
+          if (trip.date < request.dateFrom || trip.date > request.dateTo) {
+            throw new BookingError(400, 'Дата поездки не входит в диапазон заявки');
+          }
+          const linkedRequest = await tx.passengerRequest.findFirst({
+            where: { requesterId: passengerId, linkedTripId: tripId, status: 'fulfilled' },
+            select: { id: true },
+          });
+          if (linkedRequest) {
+            throw new BookingError(409, 'Поездка уже связана с другой вашей заявкой');
+          }
+          requestedSeats = request.passengersCount;
         }
 
-        if (trip.driverId === req.userId) {
-          throw new ApiError(400, 'Нельзя забронировать место в своей поездке');
+        const byPassengerAndTrip = { tripId_passengerId: { tripId, passengerId } };
+        const existingBooking = await tx.booking.findUnique({ where: byPassengerAndTrip });
+        if (
+          existingBooking &&
+          existingBooking.status !== 'cancelled' &&
+          (!requestId || existingBooking.status !== 'confirmed')
+        ) {
+          throw new BookingError(409, 'У вас уже есть бронь в этой поездке');
+        }
+        const alreadyBooked = existingBooking?.status === 'confirmed' ? existingBooking.seatsCount : 0;
+        const additionalSeats = Math.max(0, requestedSeats - alreadyBooked);
+        if (additionalSeats > 0) {
+          if (trip.seatsTotal - 1 - trip.seatsBooked < additionalSeats) {
+            throw new BookingError(409, 'В поездке недостаточно свободных мест');
+          }
+
+          const tripUpdate = await tx.trip.updateMany({
+            where: { id: tripId, status: 'active', seatsBooked: trip.seatsBooked, seatsTotal: trip.seatsTotal },
+            data: { seatsBooked: { increment: additionalSeats } },
+          });
+          if (!tripUpdate.count) {
+            throw new BookingError(409, 'Места изменились. Обновите список поездок');
+          }
+
+          const data = { status: 'confirmed', seatsCount: alreadyBooked + additionalSeats };
+          await tx.booking.upsert({
+            where: byPassengerAndTrip,
+            create: { tripId, passengerId, ...data },
+            update: data,
+          });
         }
 
-        const existingBooking = await tx.booking.findFirst({
-          where: {
-            tripId,
-            passengerId: req.userId,
-            status: { not: 'cancelled' },
-          },
+        if (requestId) {
+          const updated = await tx.passengerRequest.updateMany({
+            where: { id: requestId, requesterId: passengerId, status: 'pending' },
+            data: { status: 'fulfilled', linkedTripId: tripId },
+          });
+          if (!updated.count) throw new BookingError(409, 'Заявка уже обработана');
+        }
+
+        const booking = await tx.booking.findUniqueOrThrow({
+          where: byPassengerAndTrip,
+          include: { trip: { include: { driver: true } }, passenger: true },
         });
-
-        if (existingBooking) {
-          throw new ApiError(400, 'Вы уже забронировали место в этой поездке');
-        }
-
-        const maxPassengers = Math.max(0, trip.seatsTotal - 1);
-        if (trip.seatsBooked >= maxPassengers) {
-          throw new ApiError(400, 'Нет свободных мест');
-        }
-
-        const createdBooking = await tx.booking.create({
-          data: {
-            tripId,
-            passengerId: req.userId!,
-            status: 'confirmed',
-          },
+        // Validate the response before committing so a failed response never leaves a booking behind.
+        const response = createBookingResponseSchema.parse({
+          booking: formatBookingResponse(booking),
+          message: requestId ? 'Заявка связана с бронированием' : 'Место успешно забронировано!',
         });
-
-        const tripUpdate = await tx.trip.updateMany({
-          where: {
-            id: tripId,
-            status: 'active',
-            seatsBooked: trip.seatsBooked,
-          },
-          data: { seatsBooked: { increment: 1 } },
-        });
-
-        // Если строка не обновилась, кто-то уже занял место параллельно.
-        if (tripUpdate.count === 0) {
-          throw new ApiError(409, 'Место уже занято. Обновите список поездок и попробуйте снова');
-        }
-
-        return tx.booking.findUnique({
-          where: { id: createdBooking.id },
-          include: {
-            trip: {
-              include: { driver: true },
-            },
-            passenger: true,
-          },
-        });
+        return { booking, response, additionalSeats };
       },
       {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
       }
     );
 
-    if (!booking) {
-      throw new ApiError(500, 'Не удалось создать бронирование');
-    }
-
     // Send notification to driver (async, don't wait)
-    if (booking.trip.driver.telegramChatId) {
+    if (additionalSeats && booking.trip.driver.telegramChatId) {
       notifyNewBooking(
         booking.trip.driver.telegramChatId,
         booking.passenger?.name || 'Пассажир',
         booking.trip.date,
         booking.trip.time,
         booking.trip.fromCity,
-        booking.trip.toCity
+        booking.trip.toCity,
+        booking.seatsCount
       ).catch(err => log.error({ err }, 'Failed to send booking notification'));
     }
 
-    const response = createBookingResponseSchema.parse({
-      booking: formatBookingResponse(booking),
-      message: 'Место успешно забронировано!',
-    });
-    res.status(201).json(response);
+    res.status(additionalSeats ? 201 : 200).json(response);
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({ error: error.errors[0].message });
-    }
-    if (error instanceof ApiError) {
+    if (error instanceof BookingError) {
       return res.status(error.status).json({ error: error.message });
+    }
+    if (isBookingConflict(error)) {
+      return res.status(409).json({ error: 'Бронь или заявка изменилась. Обновите список и повторите' });
     }
     log.error({ err: error }, 'Create booking error:');
     res.status(500).json({ error: 'Ошибка бронирования' });
   }
-});
+}
 
 /**
  * GET /api/bookings/my
@@ -233,36 +256,18 @@ router.delete('/:id', authMiddleware, async (req: Request, res: Response) => {
         });
 
         if (!booking) {
-          throw new ApiError(404, 'Бронирование не найдено');
+          throw new BookingError(404, 'Бронирование не найдено');
         }
 
         if (booking.passengerId !== req.userId && booking.trip.driverId !== req.userId) {
-          throw new ApiError(403, 'Нет прав на отмену этого бронирования');
+          throw new BookingError(403, 'Нет прав на отмену этого бронирования');
         }
 
         if (booking.status === 'cancelled') {
-          throw new ApiError(400, 'Бронирование уже отменено');
+          throw new BookingError(400, 'Бронирование уже отменено');
         }
 
-        const bookingUpdate = await tx.booking.updateMany({
-          where: {
-            id: req.params.id,
-            status: { not: 'cancelled' },
-          },
-          data: { status: 'cancelled' },
-        });
-
-        if (bookingUpdate.count === 0) {
-          throw new ApiError(409, 'Бронирование уже было отменено');
-        }
-
-        await tx.trip.updateMany({
-          where: {
-            id: booking.tripId,
-            seatsBooked: { gt: 0 },
-          },
-          data: { seatsBooked: { decrement: 1 } },
-        });
+        await cancelBookingAndReleaseSeats(tx, booking);
       },
       {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -291,8 +296,11 @@ router.delete('/:id', authMiddleware, async (req: Request, res: Response) => {
 
     res.json({ success: true, message: 'Бронирование отменено' });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (error instanceof BookingError) {
       return res.status(error.status).json({ error: error.message });
+    }
+    if (isBookingConflict(error)) {
+      return res.status(409).json({ error: 'Бронь изменилась. Обновите список и повторите' });
     }
     log.error({ err: error }, 'Cancel booking error:');
     res.status(500).json({ error: 'Ошибка отмены бронирования' });
@@ -307,6 +315,9 @@ function formatUserResponse(user: UserBasic) {
     email: user.email,
     name: user.name,
     avatarUrl: user.avatarUrl,
+    phone: user.phone,
+    bio: user.bio,
+    position: user.position,
     homeCity: user.homeCity as 'Moscow' | 'Lipetsk',
     role: user.role as 'Driver' | 'Passenger' | 'Both',
     rating: user.rating,
@@ -356,6 +367,7 @@ function formatBookingResponse(booking: BookingForFormatting) {
     trip: booking.trip ? formatTripResponse(booking.trip) : null,
     passengerId: booking.passengerId,
     passenger: passenger ? formatUserResponse(passenger) : null,
+    seatsCount: booking.seatsCount,
     status: booking.status as 'confirmed' | 'cancelled',
     createdAt: booking.createdAt,
   });

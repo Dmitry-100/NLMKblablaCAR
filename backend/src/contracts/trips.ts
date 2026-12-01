@@ -88,6 +88,7 @@ export const tripResponseSchema = z.object({
   status: tripStatusSchema,
   passengers: z.array(userResponseSchema),
   myBookingId: z.string().optional(),
+  myBookingSeats: z.number().int().optional(),
 });
 
 export const getTripsResponseSchema = z.object({
@@ -183,6 +184,7 @@ export interface TripResponseDto {
   status: TripStatus;
   passengers: UserResponse[];
   myBookingId?: string;
+  myBookingSeats?: number;
 }
 
 export interface GetTripsResponse {
