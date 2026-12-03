@@ -1,28 +1,44 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Car, ClipboardList, Loader2 } from 'lucide-react';
-import { Button, Card, EmptyState, Skeleton } from '../../components/ui';
-import { City, PassengerRequest, User } from '../../types';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Car, ClipboardList, Loader2, Plus } from 'lucide-react';
+import { Card, EmptyState, Skeleton } from '../../components/ui';
+import { City, PassengerRequest, Trip, User } from '../../types';
 import { RequestCard } from './RequestCard';
 
 interface RequestsListProps {
   requests: PassengerRequest[];
+  trips: Trip[];
   user: User;
   loading: boolean;
   onCancelRequest?: (id: string) => Promise<void>;
+  onBookFromRequest: (requestId: string, tripId: string) => Promise<void>;
 }
 
-export function RequestsList({ requests, user, loading, onCancelRequest }: RequestsListProps) {
+export function RequestsList({
+  requests,
+  trips,
+  user,
+  loading,
+  onCancelRequest,
+  onBookFromRequest,
+}: RequestsListProps) {
   const [filter, setFilter] = useState<'all' | 'moscow-lipetsk' | 'lipetsk-moscow'>('all');
+  const [searchParams] = useSearchParams();
+  const highlightedRequest = searchParams.get('request');
 
   const filteredRequests = useMemo(() => {
-    return requests.filter(r => {
+    const filtered = requests.filter(r => {
       if (r.status !== 'pending') return false;
       if (filter === 'moscow-lipetsk') return r.from === City.Moscow && r.to === City.Lipetsk;
       if (filter === 'lipetsk-moscow') return r.from === City.Lipetsk && r.to === City.Moscow;
       return true;
     });
-  }, [requests, filter]);
+    const highlighted = filtered.findIndex(
+      r => r.id === highlightedRequest && r.requesterId === user.id
+    );
+    if (highlighted > 0) filtered.unshift(...filtered.splice(highlighted, 1));
+    return filtered;
+  }, [requests, filter, highlightedRequest, user.id]);
 
   const moscowToLipetsk = requests.filter(
     r => r.status === 'pending' && r.from === City.Moscow
@@ -78,6 +94,16 @@ export function RequestsList({ requests, user, loading, onCancelRequest }: Reque
         </div>
       </div>
 
+      <div className="mb-4 flex">
+        <Link
+          to="/request"
+          className="ui-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-md px-5 py-3 text-sm font-medium sm:w-auto"
+        >
+          <Plus size={18} />
+          Создать заявку
+        </Link>
+      </div>
+
       <div className="app-surface mb-6 flex gap-2 overflow-x-auto rounded-xl border p-3">
         <button
           onClick={() => setFilter('all')}
@@ -123,13 +149,8 @@ export function RequestsList({ requests, user, loading, onCancelRequest }: Reque
       ) : filteredRequests.length === 0 ? (
         <EmptyState
           title="Нет активных заявок"
-          description="Когда пассажиры оставят запросы, они появятся здесь. Можно пока создать поездку заранее."
+          description="Если не нашли подходящую поездку, оставьте заявку с маршрутом и датами."
           icon={ClipboardList}
-          action={
-            <Link to="/create">
-              <Button>Создать поездку</Button>
-            </Link>
-          }
         />
       ) : (
         <div>
@@ -138,7 +159,9 @@ export function RequestsList({ requests, user, loading, onCancelRequest }: Reque
               key={request.id}
               request={request}
               currentUser={user}
+              trips={trips}
               onCancel={onCancelRequest}
+              onBook={onBookFromRequest}
             />
           ))}
         </div>
@@ -156,8 +179,11 @@ export function RequestsList({ requests, user, loading, onCancelRequest }: Reque
                 Создайте поездку и пассажиры увидят её
               </p>
             </div>
-            <Link to="/create">
-              <Button>Создать</Button>
+            <Link
+              to="/create"
+              className="ui-btn-secondary rounded-md px-4 py-3 text-center text-sm font-medium"
+            >
+              Предложить поездку
             </Link>
           </div>
         </Card>

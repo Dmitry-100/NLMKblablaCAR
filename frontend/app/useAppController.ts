@@ -163,6 +163,17 @@ export function useAppController() {
     }
   };
 
+  const bookFromRequest = async (requestId: string, tripId: string) => {
+    try {
+      await api.bookFromRequest(requestId, tripId);
+      hapticSuccess();
+      launchConfetti();
+      alert('Вы присоединились к поездке. Заявка выполнена.');
+    } finally {
+      refreshAllData();
+    }
+  };
+
   const deleteTrip = async (tripId: string) => {
     try {
       await api.cancelTrip(tripId);
@@ -268,6 +279,7 @@ export function useAppController() {
     addTrip,
     updateUser,
     joinTrip,
+    bookFromRequest,
     deleteTrip,
     cancelBooking,
     handleEditTrip: setEditingTrip,
