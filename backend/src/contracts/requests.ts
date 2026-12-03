@@ -122,7 +122,6 @@ export const getRequestResponseSchema = z.object({
 
 export const createRequestResponseSchema = getRequestResponseSchema;
 export const updateRequestResponseSchema = getRequestResponseSchema;
-export const linkRequestResponseSchema = getRequestResponseSchema;
 
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 export type UpdateRequestInput = z.infer<typeof updateRequestSchema>;

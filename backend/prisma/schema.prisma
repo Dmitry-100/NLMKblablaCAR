@@ -172,6 +172,7 @@ model Booking {
   passenger   User     @relation(fields: [passengerId], references: [id])
   
   status      String   @default("confirmed") // pending, confirmed, cancelled
+  seatsCount  Int      @default(1)
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

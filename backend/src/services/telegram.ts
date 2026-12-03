@@ -26,7 +26,11 @@ export interface SendMessageOptions {
   text: string;
   parseMode?: 'HTML' | 'Markdown' | 'MarkdownV2';
   disableNotification?: boolean;
+  action?: { text: string; url: string };
 }
+
+const escapeHtml = (text: string) =>
+  text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 // ============ VALIDATION ============
 
@@ -90,6 +94,7 @@ export async function sendMessage(options: SendMessageOptions): Promise<boolean>
         text: options.text,
         parse_mode: options.parseMode || 'HTML',
         disable_notification: options.disableNotification || false,
+        reply_markup: options.action ? { inline_keyboard: [[options.action]] } : undefined,
       }),
     });
 
@@ -122,7 +127,8 @@ export async function notifyNewBooking(
   tripDate: string,
   tripTime: string,
   from: string,
-  to: string
+  to: string,
+  seatsCount = 1
 ): Promise<void> {
   if (!driverChatId) return;
 
@@ -133,7 +139,8 @@ export async function notifyNewBooking(
     chatId: driverChatId,
     text:
       `🚗 <b>Новое бронирование!</b>\n\n` +
-      `Пассажир: ${passengerName}\n` +
+      `Пассажир: ${escapeHtml(passengerName)}\n` +
+      `Мест в брони: ${seatsCount}\n` +
       `Маршрут: из ${fromCity} в ${toCity}\n` +
       `Дата: ${tripDate} в ${tripTime}\n\n` +
       `Откройте приложение для деталей.`,
@@ -231,21 +238,33 @@ export async function notifyMatchingTrip(
   tripDate: string,
   tripTime: string,
   from: string,
-  to: string
+  to: string,
+  requestId: string
 ): Promise<void> {
   if (!passengerChatId) return;
 
   const fromCity = from === 'Moscow' ? 'Москвы' : 'Липецка';
   const toCity = to === 'Moscow' ? 'Москву' : 'Липецк';
+  let action: SendMessageOptions['action'];
+  try {
+    const url = new URL(process.env.FRONTEND_URL ?? '');
+    if (url.protocol === 'https:') {
+      url.hash = `/requests?request=${encodeURIComponent(requestId)}`;
+      action = { text: 'Открыть заявку', url: url.toString() };
+    }
+  } catch {
+    // The message can still be sent without a configured app link.
+  }
 
   await sendMessage({
     chatId: passengerChatId,
+    action,
     text:
       `🎉 <b>Найдена подходящая поездка!</b>\n\n` +
-      `Водитель: ${driverName}\n` +
+      `Водитель: ${escapeHtml(driverName)}\n` +
       `Маршрут: из ${fromCity} в ${toCity}\n` +
       `Дата: ${tripDate} в ${tripTime}\n\n` +
-      `Откройте приложение, чтобы забронировать место.`,
+      `Откройте вкладку «Заявки» и подтвердите бронирование.`,
   });
 }
 

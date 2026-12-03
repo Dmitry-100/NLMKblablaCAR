@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { authMiddleware, optionalAuth } from '../middleware/auth.js';
 import { createLogger } from '../utils/logger.js';
 import { notifyMatchingTrip, notifyTripCancelled } from '../services/telegram.js';
+import { getMoscowDate, isUpcomingTrip } from '../utils/trip-time.js';
 import {
   type BaggagePref,
   type City,
@@ -41,10 +42,7 @@ function ensureLocationCoordsPair(
 }
 
 function ensureTripDateIsNotPast(date: string, time: string) {
-  const tripDate = new Date(`${date}T${time}`);
-  const now = new Date();
-
-  if (tripDate.getTime() < now.getTime()) {
+  if (!isUpcomingTrip(date, time)) {
     throw new z.ZodError([
       {
         code: z.ZodIssueCode.custom,
@@ -64,10 +62,7 @@ function ensureTripDateIsNotPast(date: string, time: string) {
 router.get('/', optionalAuth, async (req: Request, res: Response) => {
   try {
     const query = tripQuerySchema.parse(req.query);
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')}`;
+    const today = getMoscowDate();
 
     // Строим фильтры
     const where: Prisma.TripWhereInput = {};
@@ -121,7 +116,9 @@ router.get('/', optionalAuth, async (req: Request, res: Response) => {
     });
 
     const response = getTripsResponseSchema.parse({
-      trips: trips.map(trip => formatTripResponse(trip, req.userId)),
+      trips: trips
+        .filter(trip => !showOnlyFuture || isUpcomingTrip(trip.date, trip.time))
+        .map(trip => formatTripResponse(trip, req.userId)),
     });
 
     res.json(response);
@@ -314,7 +311,10 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
     }
 
     const updatedTrip = await req.prisma.trip.update({
-      where: { id: req.params.id },
+      where: {
+        id: req.params.id,
+        seatsBooked: data.seatsTotal === undefined ? undefined : { lt: data.seatsTotal },
+      },
       data: updateData,
       include: { driver: true },
     });
@@ -327,6 +327,9 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response) => {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return res.status(400).json({ error: error.errors[0].message });
+    }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return res.status(409).json({ error: 'Поездка изменилась. Обновите список и повторите' });
     }
     log.error({ err: error }, 'Update trip error');
     res.status(500).json({ error: 'Ошибка обновления поездки' });
@@ -398,7 +401,9 @@ import { User, Trip, Booking, PrismaClient } from '@prisma/client';
  * Notify passengers who have matching requests for this new trip
  */
 async function notifyMatchingPassengers(prisma: PrismaClient, trip: Trip & { driver?: User }) {
-  // Find matching pending requests
+  const availableSeats = trip.seatsTotal - 1 - trip.seatsBooked;
+  if (availableSeats < 1 || !isUpcomingTrip(trip.date, trip.time)) return;
+
   const matchingRequests = await prisma.passengerRequest.findMany({
     where: {
       status: 'pending',
@@ -406,29 +411,30 @@ async function notifyMatchingPassengers(prisma: PrismaClient, trip: Trip & { dri
       toCity: trip.toCity,
       dateFrom: { lte: trip.date },
       dateTo: { gte: trip.date },
-      requesterId: { not: trip.driverId }, // Exclude driver's own requests
+      passengersCount: { lte: availableSeats },
+      requesterId: { not: trip.driverId },
+      requester: { isBlocked: false, telegramChatId: { not: null } },
     },
     include: {
       requester: true,
     },
+    orderBy: { createdAt: 'desc' },
   });
 
-  // Notify each requester
+  const notifiedChats = new Set<bigint>();
   for (const request of matchingRequests) {
-    if (request.requester.telegramChatId) {
-      await notifyMatchingTrip(
-        request.requester.telegramChatId,
-        trip.driver?.name || 'Водитель',
-        trip.date,
-        trip.time,
-        trip.fromCity,
-        trip.toCity
-      );
-    }
-  }
-
-  if (matchingRequests.length > 0) {
-    log.info({ tripId: trip.id, count: matchingRequests.length }, 'Notified matching passengers');
+    const chatId = request.requester.telegramChatId;
+    if (!chatId || notifiedChats.has(chatId)) continue;
+    notifiedChats.add(chatId);
+    await notifyMatchingTrip(
+      chatId,
+      trip.driver?.name || 'Водитель',
+      trip.date,
+      trip.time,
+      trip.fromCity,
+      trip.toCity,
+      request.id
+    );
   }
 }
 
@@ -497,6 +503,7 @@ function formatTripResponse(trip: TripWithBookings, currentUserId?: string): Tri
     status: trip.status as TripStatus,
     passengers: trip.bookings?.map(b => formatUserResponse(b.passenger)) || [],
     myBookingId: myBooking?.id,
+    myBookingSeats: myBooking?.seatsCount,
   };
 }
 

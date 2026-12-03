@@ -4,7 +4,11 @@ import { tripResponseSchema, userResponseSchema } from './trips.js';
 export const bookingStatusSchema = z.enum(['confirmed', 'cancelled']);
 
 export const createBookingSchema = z.object({
-  tripId: z.string().min(1, 'Укажите ID поездки'),
+  tripId: z.string({ required_error: 'Укажите ID поездки' }).min(1, 'Укажите ID поездки'),
+});
+
+export const bookFromRequestSchema = createBookingSchema.extend({
+  requestId: z.string({ required_error: 'Укажите ID заявки' }).min(1, 'Укажите ID заявки'),
 });
 
 export const bookingTripSchema = tripResponseSchema.pick({
@@ -31,6 +35,7 @@ export const bookingResponseSchema = z.object({
   trip: bookingTripSchema.nullable(),
   passengerId: z.string(),
   passenger: userResponseSchema.nullable(),
+  seatsCount: z.number().int().min(1).max(3),
   status: bookingStatusSchema,
   createdAt: z.date(),
 });
